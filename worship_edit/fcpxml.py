@@ -81,9 +81,10 @@ def load(path: str) -> Project:
     attrs, body = mc.group(2), mc.group(3)
     lane = re.search(r'lane="([^"]*)"', attrs)
     aud = re.search(r'angleID="([^"]*)" srcEnable="(?:all|audio)"', body)
-    gap = re.search(r'<gap name="Gap" offset="0s" start="(\d+)/30000s" duration="(\d+)/30000s">', s)
+    gap = _GAP.search(s)
     if not gap:
         raise ValueError("프로젝트 기본 스토리라인의 gap을 찾지 못했어요")
+    gs, gd = _t(gap.group(1)), _t(gap.group(2))
     return Project(
         path=p, text=s, angles=angles, clip_xml=mc.group(0), clip_ref=mc.group(1),
         clip_lane=f' lane="{lane.group(1)}"' if lane else "",
@@ -91,8 +92,12 @@ def load(path: str) -> Project:
         clip_start=_t(re.search(r'start="([^"]*)"', attrs).group(1)),
         duration=_t(re.search(r'duration="([^"]*)"', attrs).group(1)),
         audio_angle_id=aud.group(1) if aud else "",
-        gap_start=int(gap.group(1)), gap_duration=int(gap.group(2)),
+        gap_start=int(round(gs * 30000)), gap_duration=int(round(gd * 30000)),
     )
+
+
+# 프로젝트 기본 스토리라인의 gap. 이름은 파이널 컷 언어를 따른다 ("Gap", 한국어 "갭" 등)
+_GAP = re.compile(r'<gap name="[^"]*" offset="0s" start="([^"]+)" duration="([^"]+)">')
 
 
 # ── 앵글 역할 자동 분류 ─────────────────────────────────────────────
@@ -191,7 +196,7 @@ def write_titles(prj: Project, text: str, lines: list[tuple[float, float, str]],
     if 'id="rWE_BT"' not in text:
         text = text.replace("</resources>",
                             '    <effect id="rWE_BT" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>\n    </resources>', 1)
-    g = re.search(r'<gap name="Gap" offset="0s" start="\d+/30000s" duration="\d+/30000s">', text)
+    g = _GAP.search(text)
     k = text.index("</gap>", g.end())
     return text[:k] + "".join(out) + text[k:]
 
