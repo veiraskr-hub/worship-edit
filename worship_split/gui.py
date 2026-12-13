@@ -14,9 +14,9 @@ import traceback
 
 import numpy as np
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QGroupBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QGroupBox, QHBoxLayout, QLineEdit,
                                QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPlainTextEdit, QDialog, QDialogButtonBox, QProgressBar, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -143,6 +143,20 @@ class Main(QMainWindow):
         row.addWidget(self.btn_go)
         lay.addLayout(row)
 
+        # 파일 이름 칸: [찬양]_제목_날짜 / [설교]_제목_본문_날짜
+        box = QGroupBox("파일 이름  —  [찬양]_제목_날짜.mp3  ·  [설교]_제목_본문_날짜.mp3")
+        fl = QHBoxLayout(box)
+        fl.addWidget(QLabel("날짜"))
+        self.ed_date = QLineEdit(); self.ed_date.setPlaceholderText("2026.12.13"); self.ed_date.setMaximumWidth(120)
+        fl.addWidget(self.ed_date)
+        fl.addWidget(QLabel("설교 제목"))
+        self.ed_stitle = QLineEdit(); self.ed_stitle.setPlaceholderText("예: 낮은 곳에 오신 평화")
+        fl.addWidget(self.ed_stitle, 2)
+        fl.addWidget(QLabel("본문"))
+        self.ed_scripture = QLineEdit(); self.ed_scripture.setPlaceholderText("예: 누가복음 2:8-14")
+        fl.addWidget(self.ed_scripture, 1)
+        lay.addWidget(box)
+
         self.status = QLabel("")
         lay.addWidget(self.status)
         self.bar = QProgressBar(); self.bar.setRange(0, 1000); self.bar.hide()
@@ -177,7 +191,15 @@ class Main(QMainWindow):
         self.btn_open.clicked.connect(self.open_out)
         self.btn_open.setEnabled(False)
         row.addWidget(self.btn_open)
+        self.btn_send = QPushButton("보내기")
+        self.btn_send.setToolTip("저장한 MP3를 라디오 스튜디오 ‘라이브 파일 올리기’ 주소로 보내요")
+        self.btn_send.clicked.connect(self.send)
+        self.btn_send.setEnabled(False)
+        row.addWidget(self.btn_send)
+        b = QPushButton("보내기 주소…"); b.clicked.connect(self.set_target); row.addWidget(b)
         lay.addLayout(row)
+        self.saved_files: list[str] = []
+        self.settings = QSettings("bridgech", "WorshipSplit")
         tip = QLabel("시작·끝은 ‘분:초’로 고칠 수 있어요 (예: 13:25, 1:10:31). 줄을 두 번 누르면 그 구간 처음부터 들려줘요.")
         tip.setStyleSheet("color: gray")
         lay.addWidget(tip)
@@ -202,6 +224,9 @@ class Main(QMainWindow):
             return
         self.video = path
         self.date = P.video_date(path)
+        from .export import name_date
+        self.ed_date.setText(name_date(self.date))
+        self.saved_files = []; self.btn_send.setEnabled(False)
         if not keep_xml:
             self.xml = self.plan = None
         self._show_drop()
@@ -339,6 +364,7 @@ class Main(QMainWindow):
     def _failed(self, msg):
         self.bar.hide()
         self.btn_go.setEnabled(bool(self.video)); self.btn_save.setEnabled(bool(self.segs))
+        self.btn_send.setEnabled(bool(self.saved_files))
         self.status.setText("오류")
         QMessageBox.critical(self, APP, msg[:2000])
 
@@ -465,7 +491,14 @@ class Main(QMainWindow):
             QMessageBox.warning(self, APP, f"끝이 시작보다 빠른 구간이 있어요: {', '.join(bad)}")
             return
         out = P.out_dir(self.video)
-        names = file_names(segs)
+        date, stitle, scr = self.ed_date.text().strip(), self.ed_stitle.text().strip(), self.ed_scripture.text().strip()
+        if any(s.kind == "sermon" for s in segs) and not (stitle and scr):
+            if QMessageBox.question(self, APP, "설교 제목이나 본문이 비어 있어요. 이대로 저장할까요?\n"
+                                    "(파일 이름: [설교]_제목_본문_날짜 — 빈 칸은 빠져요)") != QMessageBox.Yes:
+                return
+        if not date and QMessageBox.question(self, APP, "날짜가 비어 있어요. 이대로 저장할까요?") != QMessageBox.Yes:
+            return
+        names = file_names(segs, date, stitle, scr)
         if QMessageBox.question(self, APP, f"아래 {len(segs)}개 파일을 저장할게요.\n\n" + "\n".join(names)
                                 + f"\n\n저장 위치: {out}") != QMessageBox.Yes:
             return
@@ -476,7 +509,8 @@ class Main(QMainWindow):
         want_txt = self.chk_trans.isChecked()
 
         def job(say):
-            files = export(video, all_segs, out, album, progress=lambda f, n: say(f"MP3 저장 — {n}", f))
+            files = export(video, all_segs, out, album, progress=lambda f, n: say(f"MP3 저장 — {n}", f),
+                           date=date, sermon_title=stitle, scripture=scr)
             sermon = next((s for s in all_segs if s.kind == "sermon" and s.export and s.length > 60), None)
             if want_txt and sermon:
                 say("설교 받아쓰기 (Whisper)", 0.0)
@@ -488,8 +522,66 @@ class Main(QMainWindow):
     def _saved(self, files):
         self.bar.hide()
         self.btn_go.setEnabled(True); self.btn_save.setEnabled(True); self.btn_open.setEnabled(True)
-        self.status.setText(f"저장했어요: 파일 {len(files)}개 + 시간표.txt")
+        self.saved_files = [f for f in files if f.endswith(".mp3")]
+        self.btn_send.setEnabled(bool(self.saved_files))
+        self.status.setText(f"저장했어요: 파일 {len(files)}개 + 시간표.txt — ‘보내기’를 누르면 라디오 스튜디오로 보내요.")
         self.open_out()
+
+    # ── 보내기 (라디오 스튜디오 '라이브 파일 올리기') ──
+    def set_target(self) -> str | None:
+        from . import upload as U
+        cur = self.settings.value("send_url", "", str)
+        t, ok = QInputDialog.getText(self, APP, "보내기 주소 (스튜디오의 ‘라이브 파일 올리기’ 주소나 curl 명령을 그대로 붙여 넣으세요)",
+                                     text=cur)
+        if not ok:
+            return None
+        url = U.parse_target(t)
+        if not url:
+            QMessageBox.warning(self, APP, "주소를 찾지 못했어요. https://…/up/… 꼴의 주소를 넣어 주세요.")
+            return None
+        self.settings.setValue("send_url", url)
+        self.status.setText(f"보내기 주소: {U.masked(url)}")
+        return url
+
+    def send(self):
+        from . import upload as U
+        files = [f for f in self.saved_files if os.path.exists(f)]
+        if not files:
+            QMessageBox.information(self, APP, "먼저 ‘MP3로 저장’을 해 주세요.")
+            return
+        url = self.settings.value("send_url", "", str) or self.set_target()
+        if not url:
+            return
+        if QMessageBox.question(self, APP, f"아래 {len(files)}개 파일을 보낼게요.\n\n"
+                                + "\n".join(os.path.basename(f) for f in files)
+                                + f"\n\n보낼 곳: {U.masked(url)}") != QMessageBox.Yes:
+            return
+        total = sum(os.path.getsize(f) for f in files) or 1
+
+        def job(say):
+            res, done = [], 0
+            for f in files:
+                n = os.path.basename(f)
+                size = os.path.getsize(f)
+                try:
+                    d = U.put(url, f, progress=lambda b, d0=done: say(f"보내는 중 — {n}", (d0 + b) / total))
+                    res.append((n, True, U.describe(d)))
+                except Exception as e:
+                    res.append((n, False, str(e)))
+                done += size
+            return res
+        self.btn_send.setEnabled(False)
+        self._run(job, self._sent)
+
+    def _sent(self, res):
+        self.bar.hide()
+        self.btn_go.setEnabled(True); self.btn_save.setEnabled(True); self.btn_send.setEnabled(True)
+        ok = sum(1 for _, g, _ in res if g)
+        self.status.setText(f"보냈어요: {ok}/{len(res)}개")
+        lines = [f"{'✓' if g else '✗'} {n}\n    {m}" for n, g, m in res]
+        box = QMessageBox.information if ok == len(res) else QMessageBox.warning
+        box(self, APP, (f"{ok}개를 다 보냈어요. 스튜디오가 파일 이름에서 읽은 내용:" if ok == len(res)
+                        else f"{len(res) - ok}개를 보내지 못했어요.") + "\n\n" + "\n".join(lines))
 
     def open_out(self):
         if self.video and os.path.isdir(P.out_dir(self.video)):
