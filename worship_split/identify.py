@@ -9,11 +9,13 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 import numpy as np
 
-from worship_edit.slides import Slide, similar
+from worship_edit.slides import Slide, norm, similar
 
 from .audio import MUSIC, SPEECH, regions
 
@@ -27,6 +29,11 @@ MIN_SERMON = 8 * 60
 class SetItem:
     title: str
     lines: list[str] = field(default_factory=list)     # 가사 보관함 가사 (없으면 빈 목록)
+    sheet: set = field(default_factory=set)              # BBC Score 악보에서 읽은 가사의 두 글자 조각
+
+    @property
+    def has_lyrics(self) -> bool:
+        return bool(self.lines or self.sheet)
 
 
 @dataclass
@@ -70,20 +77,65 @@ def music_slides(slides: list[Slide], lab) -> list[Slide]:
     return out
 
 
+def title_parts(title: str) -> list[str]:
+    """BBC Score 곡 이름 → 비교할 조각. 메들리('A + B')는 나누고, 괄호·키·' - 출처'는 뺀다."""
+    t = re.sub(r"\(.*?\)|\[.*?\]", " ", title)
+    t = re.split(r"\s[-–—]\s", t)[0]
+    out = []
+    for p in re.split(r"\s*[&+/]\s*", t):
+        p = re.sub(r"\b[A-G][#b]?m?\b", " ", p)          # 키 표기(G, Bb, Em)
+        k = norm(p)
+        if len(k) >= 3:
+            out.append(k)
+    return out
+
+
+def title_in(parts: list[str], text: str, thr: float = 0.8) -> bool:
+    """곡 이름이 슬라이드 글자 안에 (OCR 오타를 조금 넘어) 들어 있나."""
+    x = norm(text)
+    for t in parts:
+        if t in x:
+            return True
+        if len(x) < len(t):
+            if SequenceMatcher(None, t, x).ratio() >= thr and len(x) >= 0.7 * len(t):
+                return True
+            continue
+        for i in range(0, len(x) - len(t) + 1):
+            if SequenceMatcher(None, t, x[i:i + len(t)]).ratio() >= thr:
+                return True
+    return False
+
+
 def label_slides(slides: list[Slide], items: list[SetItem], thr: float = 0.6) -> list[int | None]:
-    """슬라이드마다 가장 닮은 setlist 곡 번호 (가사가 있는 곡만, 확실할 때만)."""
+    """슬라이드마다 setlist 곡 번호.
+    가사 보관함에 가사가 있는 곡은 가사 줄과 비교, 없는 곡은 곡 이름이 슬라이드에 나오는지
+    (곡 이름은 보통 첫 줄이나 후렴 가사라서). 확실할 때만."""
+    from .sheetocr import slide_score
+    parts = [title_parts(it.title) for it in items]
     out = []
     for s in slides:
         best, best_i, second = 0.0, None, 0.0
         for i, it in enumerate(items):
-            if not it.lines:
-                continue
-            sc = max((max((similar(l, x) for x in it.lines), default=0) for l in s.lines), default=0)
+            sc = 0.0
+            if it.lines:
+                sc = max((max((similar(l, x) for x in it.lines), default=0) for l in s.lines), default=0)
+            if it.sheet:
+                sc = max(sc, slide_score(s.lines, it.sheet))
             if sc > best:
                 second, best, best_i = best, sc, i
             elif sc > second:
                 second = sc
-        out.append(best_i if best >= thr and best - second >= 0.08 else None)
+        if best >= thr and best - second >= 0.12:
+            out.append(best_i)
+            continue
+        text = " ".join(s.lines)
+        hit = [i for i, it in enumerate(items) if parts[i] and title_in(parts[i], text)]
+        if len(hit) == 1:
+            out.append(hit[0])
+        elif len(hit) > 1:          # 여러 곡 이름이 걸리면 가장 긴 이름
+            out.append(max(hit, key=lambda i: max(len(p) for p in parts[i])))
+        else:
+            out.append(None)
     return out
 
 
@@ -92,6 +144,7 @@ class Group:
     slides: list[Slide]
     labels: list[int | None]
     music_only: bool = False      # 슬라이드 없이 음악만 있는 구간
+    title_only: frozenset = frozenset()   # 가사 없이 곡 이름으로만 찾는 곡 번호
 
     @property
     def start(self):
@@ -106,11 +159,15 @@ class Group:
         return self.end - self.start
 
     def label(self) -> int | None:
+        from collections import Counter
         ls = [l for l in self.labels if l is not None]
+        if not ls:
+            return None
+        v, c = Counter(ls).most_common(1)[0]
+        if v in self.title_only:                 # 곡 이름은 몇 장에만 나오므로 한 장이라도 (다른 곡과 섞이지 않으면)
+            return v if c >= 0.7 * len(ls) else None
         if len(ls) < 2 or len(ls) < 0.2 * len(self.labels):
             return None
-        from collections import Counter
-        v, c = Counter(ls).most_common(1)[0]
         return v if c >= 0.6 * len(ls) else None
 
     def texts(self):
@@ -122,7 +179,7 @@ def _repeats(s: Slide, g: Group, thr: float = 0.8) -> bool:
     return any(similar(t, x) >= thr for x in g.texts())
 
 
-def group_slides(slides: list[Slide], labels, lab) -> list[Group]:
+def group_slides(slides: list[Slide], labels, lab, title_only=frozenset()) -> list[Group]:
     groups: list[Group] = []
     for s, l in zip(slides, labels):
         if groups:
@@ -141,7 +198,7 @@ def group_slides(slides: list[Slide], labels, lab) -> list[Group]:
             if not new:
                 g.slides.append(s); g.labels.append(l)
                 continue
-        groups.append(Group([s], [l]))
+        groups.append(Group([s], [l], title_only=title_only))
     # 짧은 묶음(30초 미만)이 바로 앞 묶음 가사를 되풀이하면 합친다
     out: list[Group] = []
     for g in groups:
@@ -165,13 +222,22 @@ def music_only_groups(lab, groups: list[Group], min_len: int = 60) -> list[Group
     return out
 
 
+def continuous(a: Group, b: Group, lab) -> bool:
+    """두 묶음 사이가 45초 이하이고 음악이 (멘트·기도 없이) 이어지나."""
+    if a.music_only or b.music_only or b.start - a.end > 45:
+        return False
+    between = lab[int(a.end):int(b.start)]
+    return sum(1 for v in between if v != MUSIC) < 8
+
+
 # ── setlist 배정 (순서 유지 DP) ───────────────────────────────────
-def assign(items: list[SetItem], groups: list[Group], ids: list[int] | None = None) -> list[tuple[int, int] | None]:
+def assign(items: list[SetItem], groups: list[Group], ids: list[int] | None = None, lab=None) -> list[tuple[int, int] | None]:
     """곡 i → 묶음 [j0, j1) (순서대로, 묶음은 건너뛸 수 있음). 못 찾으면 None.
     ids: items가 setlist에서 몇 번째 곡인지 (묶음 라벨은 setlist 번호)."""
     N, G = len(items), len(groups)
     ids = ids if ids is not None else list(range(N))
     labs = [g.label() for g in groups]
+    cont = [False] + [continuous(groups[j - 1], groups[j], lab) for j in range(1, G)] if lab is not None else [False] * G
 
     def take(i, j0, j1):
         sc = 1.0
@@ -182,10 +248,15 @@ def assign(items: list[SetItem], groups: list[Group], ids: list[int] | None = No
                 sc -= 4
             if groups[j].music_only:
                 sc -= 0.6
-        for j in range(j0 + 1, j1):                # 여러 묶음을 한 곡으로 합치면 감점 (가사 일치면 상쇄)
-            sc -= 3.0
+        for j in range(j0 + 1, j1):                # 여러 묶음을 한 곡으로 합치기
             if groups[j].start - groups[j - 1].end > 90:
                 return -1e6                        # 설교·순서를 사이에 둔 묶음은 한 곡이 아님
+            if labs[j] == ids[i] and labs[j - 1] == ids[i]:
+                continue                           # 같은 곡 이름·가사가 이어짐 (간주로 갈라진 곡)
+            if items[i].has_lyrics:
+                sc -= 4.0                          # 가사·악보가 있는데 자막이 안 맞는 묶음은 다른 곡
+            else:
+                sc -= 1.0 if cont[j] else 3.0      # 음악이 이어진 채 갈라졌으면 조금만 감점
         return sc
 
     def skip(j):
@@ -268,14 +339,15 @@ def _quietest(db, a: float, b: float) -> float:
 def find_segments(lab, db, slides: list[Slide], items: list[SetItem]) -> list[Segment]:
     sl = music_slides(slides, lab)
     labels = label_slides(sl, items) if items else [None] * len(sl)
-    groups = group_slides(sl, labels, lab)
+    title_only = frozenset(i for i, it in enumerate(items) if not it.has_lyrics)
+    groups = group_slides(sl, labels, lab, title_only)
     groups = sorted(groups + music_only_groups(lab, groups), key=lambda g: g.start)
 
     songs: list[tuple[str, list[Group], str]] = []          # (제목, 묶음들, 메모)
     used = set()
     if items:
         order = label_order(items, groups)
-        res_o = assign([items[i] for i in order], groups, order)
+        res_o = assign([items[i] for i in order], groups, order, lab)
         res = [None] * len(items)
         for k, i in enumerate(order):
             res[i] = res_o[k]
@@ -288,9 +360,33 @@ def find_segments(lab, db, slides: list[Slide], items: list[SetItem]) -> list[Se
             note = ""
             if all(g.music_only for g in gs):
                 note = "자막 없이 음악으로만 찾음 — 확인 필요"
-            elif it.lines and not any(g.label() == i for g in gs):
-                note = "가사가 맞지 않음 — 확인 필요"
+            elif not any(g.label() == i for g in gs):
+                note = ("가사가 맞지 않음 — 확인 필요" if it.has_lyrics
+                        else "곡 이름이 자막에 안 보여 순서로 찾음 — 확인 필요")
             songs.append((it.title, gs, note))
+    # 배정 안 된 묶음이 배정된 곡과 음악으로 바로 이어지면(간주로 갈라진 곡) 그 곡에 붙인다
+    # (가사·악보가 없어 자막으로 확인할 수 없는 곡만)
+    owner = {}
+    for k, (t, gs, n) in enumerate(songs):
+        for g in gs:
+            owner[id(g)] = k
+    changed = True
+    while changed:
+        changed = False
+        for j, g in enumerate(groups):
+            if j in used or g.music_only or g.label() is not None:
+                continue
+            for nb in (j - 1, j + 1):
+                if 0 <= nb < len(groups) and id(groups[nb]) in owner:
+                    a, b = (groups[nb], g) if nb < j else (g, groups[nb])
+                    k = owner[id(groups[nb])]
+                    if k < len(items) and items[k].has_lyrics:
+                        continue            # 가사(악보)가 있는 곡인데 이 묶음 자막이 안 맞음 → 다른 곡
+                    if continuous(a, b, lab):
+                        t, gs, n = songs[k]
+                        songs[k] = (t, sorted(gs + [g], key=lambda x: x.start), n)
+                        owner[id(g)] = k; used.add(j); changed = True
+                        break
     for j, g in enumerate(groups):                            # 목록에 없는 큰 찬양 묶음
         if j in used or g.music_only or g.dur < 75 or len(g.slides) < 4:
             continue

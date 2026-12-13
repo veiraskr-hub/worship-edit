@@ -74,9 +74,33 @@ def lyrics_for(title: str, lib) -> list[str]:
     return out
 
 
-def make_items(titles: list[str], lib=None) -> list[SetItem]:
+def make_items(titles: list[str], lib=None, sheets: dict | None = None, progress=None) -> list[SetItem]:
+    """setlist 곡마다 가사: 가사 보관함 + BBC Score 악보에서 읽은 글자(OCR)."""
+    from . import sheetocr as O
     lib = lib if lib is not None else load_library()
-    return [SetItem(t, lyrics_for(t, lib)) for t in titles if t.strip()]
+    sheets = sheets or {}
+    files = sum(len(sheets.get(t, [])) for t in titles)
+    done = 0
+    ocr = None
+    items = []
+    for t in titles:
+        if not t.strip():
+            continue
+        lines = []
+        for p in sheets.get(t, []):
+            try:
+                if ocr is None and not os.path.exists(p + ".txt"):
+                    from worship_edit.slides import OCR
+                    ocr = OCR()
+                lines += O.read_lines(p, ocr)
+            except Exception:
+                pass
+            done += 1
+            if progress:
+                progress(done / max(1, files))
+        bg = O.sheet_bigrams(lines) if O.is_lyrics_text(lines) else set()
+        items.append(SetItem(t, lyrics_for(t, lib), bg))
+    return items
 
 
 # ── 실행 ─────────────────────────────────────────────────────────
@@ -99,15 +123,16 @@ def read_slides_in_music(video: str, lab, work: str, progress=None, words=None) 
     return out
 
 
-def analyze(video: str, titles: list[str], progress=None) -> list[Segment]:
-    """progress(단계 이름, 0~1)."""
+def analyze(video: str, titles: list[str], progress=None, sheets: dict | None = None) -> list[Segment]:
+    """progress(단계 이름, 0~1). sheets: {곡 이름: [BBC Score 악보 파일]}"""
     say = progress or (lambda *_: None)
     work = work_dir(video)
     say("오디오 분석", 0.0)
     f, _ = A.cached_features(video, work, lambda x: say("오디오 분석", x))
     lab = A.classify(f)
     lib = load_library()
-    items = make_items(titles, lib)
+    say("악보 가사 읽기", 0.0)
+    items = make_items(titles, lib, sheets, lambda x: say("악보 가사 읽기", x))
     words = sorted({w for it in items for l in it.lines for w in l.split()})
     say("가사 자막 읽기", 0.0)
     slides = read_slides_in_music(video, lab, work, lambda x: say("가사 자막 읽기", x), words)

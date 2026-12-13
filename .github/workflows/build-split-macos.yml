@@ -41,6 +41,7 @@ jobs:
             --osx-bundle-identifier kr.bridgech.worshipsplit \
             --collect-all librosa --collect-all pywhispercpp \
             --collect-all imageio_ffmpeg --collect-all soundfile --collect-all _soundfile_data --collect-all certifi --collect-all PIL \
+            --collect-all pypdfium2 --collect-all pypdfium2_raw \
             --collect-submodules scipy.ndimage \
             --hidden-import Vision --hidden-import Quartz --hidden-import Foundation --collect-submodules Vision --collect-submodules Quartz \
             --hidden-import PySide6.QtWebEngineWidgets --hidden-import PySide6.QtWebEngineCore --hidden-import PySide6.QtMultimedia \

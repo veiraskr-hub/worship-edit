@@ -12,6 +12,8 @@ import subprocess
 import sys
 import traceback
 
+import numpy as np
+
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QGroupBox, QHBoxLayout,
@@ -90,6 +92,7 @@ class Main(QMainWindow):
         self.player = None
         self.stop_at = None
         self.lib = P.load_library()
+        self.sheets: dict[str, list[str]] = {}
 
         root = QWidget(); self.setCentralWidget(root)
         lay = QVBoxLayout(root)
@@ -112,8 +115,8 @@ class Main(QMainWindow):
         b = QPushButton("빼기"); b.clicked.connect(self.remove_title); row.addWidget(b)
         row.addStretch()
         bl.addLayout(row)
-        tip = QLabel("가사 보관함(WorshipEdit과 같이 씀)에 가사가 있는 곡은 ✓ — 가사가 있으면 곡을 더 정확히 가려내요. "
-                     "가사가 없어도 실황 하단 자막과 순서로 나눠요.")
+        tip = QLabel("BBC Score에서 가져오면 악보의 가사 글자를 읽어(OCR) 실황 하단 자막과 맞춰 곡을 가려내요. "
+                     "setlist 순서가 실제와 달라도 바로잡아요. 악보가 없는 곡은 가사 보관함(WorshipEdit과 같이 씀)이나 곡 이름으로 찾아요.")
         tip.setWordWrap(True); tip.setStyleSheet("color: gray")
         bl.addWidget(tip)
         lay.addWidget(box)
@@ -193,8 +196,13 @@ class Main(QMainWindow):
         self.setlist.clear()
         self.lib = P.load_library()
         for t in titles:
-            has = bool(P.lyrics_for(t, self.lib))
-            it = QListWidgetItem(f"{t}   {'✓ 가사 있음' if has else '(가사 없음)'}")
+            lib = bool(P.lyrics_for(t, self.lib))
+            sheet = bool(self.sheets.get(t))
+            mark = "✓ 악보" if sheet else ""
+            if lib:
+                mark = (mark + " · " if mark else "✓ ") + "가사 보관함"
+            has = lib or sheet
+            it = QListWidgetItem(f"{t}   {mark if has else '(악보·가사 없음 — 곡 이름과 순서로 찾음)'}")
             it.setData(Qt.UserRole, t)
             if not has:
                 it.setForeground(QColor("gray"))
@@ -208,8 +216,11 @@ class Main(QMainWindow):
             return
         d = SetlistDialog(self, getattr(self, "date", None))
         if d.exec() == QDialog.Accepted and d.titles:
+            self.sheets = dict(d.sheets)
             self.set_titles(d.titles)
-            self.status.setText(f"BBC Score: {d.picked.get('weekLabel') or d.picked.get('date')} — {len(d.titles)}곡")
+            n = sum(1 for t in d.titles if d.sheets.get(t))
+            self.status.setText(f"BBC Score: {d.picked.get('weekLabel') or d.picked.get('date')} — {len(d.titles)}곡, 악보 {n}곡"
+                                " (‘구간 찾기’ 때 악보 가사를 읽어요)")
 
     def paste_titles(self):
         d = QDialog(self); d.setWindowTitle("곡 이름 붙여넣기"); d.resize(420, 360)
@@ -265,8 +276,8 @@ class Main(QMainWindow):
         if not titles and QMessageBox.question(
                 self, APP, "setlist가 비어 있어요. 실황 하단 자막만으로 곡을 나눌까요?\n(곡 이름은 첫 가사 줄로 붙여요)") != QMessageBox.Yes:
             return
-        video = self.video
-        self._run(lambda say: P.analyze(video, titles, say), self._analyzed)
+        video, sheets = self.video, {t: list(self.sheets.get(t, [])) for t in titles}
+        self._run(lambda say: P.analyze(video, titles, say, sheets), self._analyzed)
 
     def _analyzed(self, segs):
         self.bar.hide()
@@ -432,6 +443,7 @@ def selftest() -> int:
         ok["web"] = True
     except Exception as e:
         ok["web"] = f"없음: {e}"
+    ok["sheet_ocr"] = _sheet_ocr_selftest()
     # 합성 신호로 음악/말 구분이 도는지
     import numpy as np
     from . import audio as A
@@ -442,6 +454,27 @@ def selftest() -> int:
     Main()
     print("selftest", ok)
     return 0 if all(v is True for v in ok.values()) else 1
+
+
+def _sheet_ocr_selftest():
+    """흰 바탕에 음절마다 띄운 가사를 그려(악보처럼) PDF로 저장 → 읽기(pypdfium2 + OCR)가 되는지."""
+    try:
+        import tempfile
+        from PIL import Image
+        from PySide6.QtGui import QImage, QPainter
+        from . import sheetocr as O
+        img = QImage(1400, 300, QImage.Format_RGB888); img.fill(QColor(255, 255, 255))
+        p = QPainter(img); f = QFont(); f.setPixelSize(44); p.setFont(f); p.setPen(QColor(0, 0, 0))
+        p.drawText(40, 120, "주 의 자 비 가 내 려 와 나 를 덮 네"); p.drawText(40, 240, "G      D/F#      Em7"); p.end()
+        a = np.frombuffer(img.constBits(), np.uint8).reshape(300, img.bytesPerLine())[:, :1400 * 3].reshape(300, 1400, 3)
+        pdf = os.path.join(tempfile.mkdtemp(), "t.pdf")
+        Image.fromarray(np.ascontiguousarray(a)).save(pdf)
+        got = O.read_lines(pdf)
+        ok = O.slide_score(["주의 자비가 내려와 나를 덮네"], O.sheet_bigrams(got)) > 0.6
+        print("sheet_ocr", got, ok)
+        return True if ok or sys.platform != "darwin" else f"못 읽음: {got}"
+    except Exception as e:
+        return f"실패: {e}"
 
 
 def main():

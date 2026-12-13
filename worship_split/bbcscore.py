@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListW
 
 BASE = "https://score.bridgech.kr"
 PROFILE_DIR = os.path.expanduser("~/Library/Application Support/WorshipSplit/bbcscore")
+SHEET_DIR = os.path.expanduser("~/Library/Application Support/WorshipSplit/sheets")
 SAFARI_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
              "(KHTML, like Gecko) Version/18.1 Safari/605.1.15")
 
@@ -48,7 +49,8 @@ def pick_index(items: list[dict], date: str | None) -> int:
 
 
 class SetlistDialog(QDialog):
-    """끝나면 self.titles(곡 이름 목록)와 self.picked(목록 항목)."""
+    """끝나면 self.titles(곡 이름 목록), self.sheets({곡 이름: [악보 파일 경로]}), self.picked(목록 항목).
+    악보 파일은 가사 읽기(OCR)에 쓴다. 같은 악보(같은 버전)는 다시 받지 않는다."""
     loaded = Signal(list)
 
     def __init__(self, parent=None, date: str | None = None):
@@ -59,6 +61,7 @@ class SetlistDialog(QDialog):
         self.resize(760, 720)
         self.date = date
         self.titles: list[str] = []
+        self.sheets: dict[str, list[str]] = {}
         self.picked: dict | None = None
         self.items: list[dict] = []
         self._pending = None
@@ -102,11 +105,18 @@ class SetlistDialog(QDialog):
         self.view.load(QUrl(BASE + "/"))
 
     # ── 페이지 안에서 fetch ──
-    def _js_fetch(self, path: str, done):
-        """페이지에서 fetch(path) → done(status, data). 결과는 0.3초마다 확인."""
-        js = ("window.__ws=null;fetch(%s,{credentials:'same-origin'})"
-              ".then(r=>r.text().then(t=>{window.__ws=JSON.stringify({s:r.status,t:t})}))"
-              ".catch(e=>{window.__ws=JSON.stringify({s:0,t:String(e)})});") % json.dumps(path)
+    def _js_fetch(self, path: str, done, blob: bool = False):
+        """페이지에서 fetch(path) → done(status, data). 결과는 0.3초마다 확인.
+        blob=True면 data는 (mime, base64 글자)."""
+        if blob:
+            js = ("window.__ws=null;fetch(%s,{credentials:'same-origin'}).then(r=>r.blob().then(b=>{"
+                  "const fr=new FileReader();fr.onload=()=>{window.__ws=JSON.stringify({s:r.status,t:'',b:fr.result})};"
+                  "fr.readAsDataURL(b);}))"
+                  ".catch(e=>{window.__ws=JSON.stringify({s:0,t:String(e)})});") % json.dumps(path)
+        else:
+            js = ("window.__ws=null;fetch(%s,{credentials:'same-origin'})"
+                  ".then(r=>r.text().then(t=>{window.__ws=JSON.stringify({s:r.status,t:t})}))"
+                  ".catch(e=>{window.__ws=JSON.stringify({s:0,t:String(e)})});") % json.dumps(path)
         self.view.page().runJavaScript(js)
         tries = {"n": 0}
 
@@ -114,12 +124,17 @@ class SetlistDialog(QDialog):
             def got(v):
                 if v:
                     d = json.loads(v)
+                    if blob:
+                        b = d.get("b") or ""
+                        head, _, data = b.partition(",")
+                        done(d["s"], (head[5:].split(";")[0], data))
+                        return
                     try:
                         data = json.loads(d["t"])
                     except Exception:
                         data = d["t"]
                     done(d["s"], data)
-                elif tries["n"] < 80:
+                elif tries["n"] < (400 if blob else 80):
                     tries["n"] += 1
                     QTimer.singleShot(300, poll)
                 else:
@@ -176,13 +191,53 @@ class SetlistDialog(QDialog):
 
         def got(status, data):
             self.use.setEnabled(True)
-            if status == 200 and isinstance(data, dict) and data.get("songs"):
-                self.titles = [s.get("name", "").strip() for s in data["songs"] if s.get("name", "").strip()]
+            songs = data.get("songs") if status == 200 and isinstance(data, dict) else None
+            if songs:
+                self.titles = [s.get("name", "").strip() for s in songs if s.get("name", "").strip()]
             else:
                 self.titles = list(it.get("songNames") or [])
             if not self.titles:
                 self.msg.setText("이 세트리스트에 곡이 없어요.")
                 return
             self.picked = it
-            self.accept()
+            todo = []
+            for sg in songs or []:
+                name = sg.get("name", "").strip()
+                for sh in sg.get("sheets") or []:
+                    if sh.get("url"):
+                        todo.append((name, sh))
+            self._download(todo)
         self._js_fetch(f"/api/setlists/{quote(str(it['token']), safe='')}", got)
+
+    # ── 악보 파일 받기 (가사 읽기용) ──
+    def _download(self, todo: list):
+        os.makedirs(SHEET_DIR, exist_ok=True)
+        self.use.setEnabled(False)
+        total = len(todo)
+
+        def step():
+            if not todo:
+                self.accept()
+                return
+            name, sh = todo.pop(0)
+            self.msg.setText(f"악보 받는 중 ({total - len(todo)}/{total}) — {name}")
+            key = f"{sh.get('id', 'x')}_{sh.get('version', 0)}"
+            have = [os.path.join(SHEET_DIR, f) for f in os.listdir(SHEET_DIR)
+                    if f.startswith(key + ".") and not f.endswith(".txt")]
+            if have:
+                self.sheets.setdefault(name, []).append(have[0])
+                QTimer.singleShot(0, step)
+                return
+
+            def got(status, data):
+                if status == 200 and data and data[1]:
+                    import base64
+                    mime = data[0] or sh.get("mime") or ""
+                    ext = ".pdf" if "pdf" in mime else ".png" if "png" in mime else ".jpg"
+                    p = os.path.join(SHEET_DIR, key + ext)
+                    with open(p, "wb") as f:
+                        f.write(base64.b64decode(data[1]))
+                    self.sheets.setdefault(name, []).append(p)
+                step()
+            self._js_fetch(sh["url"], got, blob=True)
+        step()
