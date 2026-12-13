@@ -45,16 +45,32 @@ class Segment:
     note: str = ""
     export: bool = True
     first_line: str = ""
+    parts: list = field(default_factory=list)   # 여러 조각을 이어 붙일 때 [(시작, 끝), …] (파이널 컷 XML에서)
+
+    def ranges(self) -> list[tuple[float, float]]:
+        return [(a, b) for a, b in self.parts] if self.parts else [(self.start, self.end)]
 
     @property
     def length(self) -> float:
-        return max(0.0, self.end - self.start)
+        return sum(max(0.0, b - a) for a, b in self.ranges())
+
+    def set_start(self, v: float):
+        self.start = v
+        if self.parts:
+            self.parts[0] = (v, self.parts[0][1])
+
+    def set_end(self, v: float):
+        self.end = v
+        if self.parts:
+            self.parts[-1] = (self.parts[-1][0], v)
 
     def to_dict(self):
         return dict(self.__dict__)
 
     @staticmethod
     def from_dict(d):
+        d = dict(d)
+        d["parts"] = [tuple(x) for x in d.get("parts", [])]
         return Segment(**d)
 
 

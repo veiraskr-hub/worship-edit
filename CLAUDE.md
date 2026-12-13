@@ -14,3 +14,4 @@
 - WorshipSplit(별도 앱, `worship_split/`, 진입점 `split_main.py`, 빌드 `build-split-macos.yml` → Releases `split-latest`): 라이브 영상 → 찬양 곡별·설교 MP3. audio(음악/말 분류) · identify(자막 묶음 → setlist 배정 DP, 설교) · export(MP3) · bbcscore(QtWebEngine 로그인 창 안에서 /api/setlists fetch) · gui. slides.py는 WorshipEdit과 같이 씀(`slides.HWACCEL`은 WorshipSplit만 켬).
 - 2026-12-13: 3/15 실황으로 맞춤(안정도 문턱 0.45, 자막 빈틈 20초). 다른 주 영상으로 더 확인해야 함.
 - 12/13 오후: 사용자 'setlist에 있는 곡인데 없는 곡이라고 나옴' → setlist를 순서로만 배정하던 것을 고침. BBC Score 악보(상세의 songs[].sheets[].url, 이미지·PDF)를 받아 OCR(`sheetocr.py`, 바이그램 겹침)로 가사 확인, 악보가 없으면 곡 이름이 자막에 나오는지(`title_in`). 가사가 있는 곡에 안 맞는 묶음은 합치지 않음. 실제 BBC 악보로는 아직 시험 못 함(로그인 필요) — 가짜 악보로만 확인.
+- 12/13 저녁: 사용자가 파이널 컷에서 직접 나눈 XML + 실황 원본으로 MP3 저장 요청 → `fromxml.py`(클립 이름·마커·연결된 클립, 원본 시간 = 클립 start - asset start, 같은 이름 이어진 클립은 조각으로 이어 붙임). Segment.parts로 여러 조각 → export는 concat. 시험 XML은 손으로 만든 1.11 모양(`tests/test_split_fromxml.py`) — 사용자 실제 XML로 확인해야 함.

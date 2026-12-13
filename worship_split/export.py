@@ -40,11 +40,19 @@ def export(media: str, segs: list[Segment], out_dir: str, album: str = "", bitra
         out = os.path.join(out_dir, name)
         d = s.length
         fade = min(0.5, d / 4)
-        af = (f"loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:d={fade:.2f},"
-              f"afade=t=out:st={max(0, d - fade):.2f}:d={fade:.2f}")
-        cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
-               "-ss", f"{s.start:.2f}", "-t", f"{d:.2f}", "-i", media, "-vn",
-               "-af", af, "-ar", "44100", "-ac", "2" if s.kind == "song" else "1",
+        tail = (f"loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:d={fade:.2f},"
+                f"afade=t=out:st={max(0, d - fade):.2f}:d={fade:.2f}")
+        rs = s.ranges()
+        inputs: list[str] = []
+        for a, b in rs:                                  # 조각마다 같은 파일을 그 위치에서 연다 (빠른 찾기)
+            inputs += ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", media]
+        if len(rs) == 1:
+            filt = ["-af", tail]
+        else:                                            # 잘라 낸 곳 없이 이어 붙이기 
+            chain = "".join(f"[{k}:a:0]" for k in range(len(rs)))
+            filt = ["-filter_complex", f"{chain}concat=n={len(rs)}:v=0:a=1,asetpts=N/SR/TB[c];[c]{tail},aresample=44100,asetpts=N/SR/TB[o]", "-map", "[o]"]
+        cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", *inputs, "-vn",
+               *filt, "-ar", "44100", "-ac", "2" if s.kind == "song" else "1",
                "-c:a", "libmp3lame", "-b:a", bitrate if s.kind == "song" else "128k",
                "-metadata", f"title={s.title}", "-metadata", f"album={album}",
                "-metadata", f"track={k + 1}", out]

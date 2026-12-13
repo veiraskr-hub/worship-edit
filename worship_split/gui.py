@@ -47,15 +47,24 @@ class Worker(QObject):
             self.failed.emit(f"{e}\n\n{traceback.format_exc()}")
 
 
+XML_EXT = (".fcpxml", ".fcpxmld", ".xml")
+
+
+def is_xml(p: str) -> bool:
+    return p.rstrip("/").lower().endswith(XML_EXT)
+
+
 class DropBox(QLabel):
-    dropped = Signal(str)
+    dropped = Signal(list)
 
     def __init__(self):
-        super().__init__("라이브 영상 파일을 여기에 끌어다 놓으세요\n(OBS 녹화본 .mp4 / .mov / .mkv)")
+        super().__init__("라이브 영상 파일을 여기에 끌어다 놓으세요 (OBS 녹화본 .mp4 / .mov / .mkv)\n"
+                         "파이널 컷에서 직접 나눈 XML(.fcpxmld)이 있으면 영상과 함께 끌어다 놓으세요")
         self.setAlignment(Qt.AlignCenter)
         self.setAcceptDrops(True)
         self.setMinimumHeight(90)
         self.setFont(QFont("", 15))
+        self.setWordWrap(True)
         self.setStyleSheet("QLabel { border: 2px dashed #999; border-radius: 10px; padding: 12px; }")
 
     def dragEnterEvent(self, e):
@@ -63,18 +72,18 @@ class DropBox(QLabel):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        for u in e.mimeData().urls():
-            p = u.toLocalFile()
-            if p.lower().endswith(VIDEO_EXT):
-                self.dropped.emit(p)
-                return
-        QMessageBox.warning(self, APP, "영상 파일(.mp4, .mov, .mkv …)을 넣어 주세요.")
+        ps = [u.toLocalFile() for u in e.mimeData().urls()]
+        ps = [p for p in ps if is_xml(p) or p.lower().endswith(VIDEO_EXT)]
+        if ps:
+            self.dropped.emit(ps)
+        else:
+            QMessageBox.warning(self, APP, "영상 파일(.mp4, .mov, .mkv …)이나 파이널 컷 XML(.fcpxmld)을 넣어 주세요.")
 
     def mousePressEvent(self, e):
-        p, _ = QFileDialog.getOpenFileName(self, "라이브 영상 고르기", os.path.expanduser("~/Movies"),
-                                           "영상 (*.mp4 *.mov *.mkv *.flv *.m4v *.ts)")
-        if p:
-            self.dropped.emit(p)
+        ps, _ = QFileDialog.getOpenFileNames(self, "라이브 영상 (+ 파이널 컷 XML) 고르기", os.path.expanduser("~/Movies"),
+                                             "영상·XML (*.mp4 *.mov *.mkv *.flv *.m4v *.ts *.fcpxml *.xml)")
+        if ps:
+            self.dropped.emit(ps)
 
 
 COLS = ["저장", "구분", "이름", "시작", "끝", "길이", "메모"]
@@ -98,7 +107,9 @@ class Main(QMainWindow):
         lay = QVBoxLayout(root)
 
         self.drop = DropBox()
-        self.drop.dropped.connect(self.open_video)
+        self.drop.dropped.connect(self.open_paths)
+        self.xml: str | None = None
+        self.plan = None
         lay.addWidget(self.drop)
 
         # setlist
@@ -172,7 +183,18 @@ class Main(QMainWindow):
         lay.addWidget(tip)
 
     # ── 영상 ──
-    def open_video(self, path: str):
+    def open_paths(self, paths: list[str]):
+        """영상·XML을 한꺼번에 또는 따로 넣을 수 있다."""
+        xmls = [p for p in paths if is_xml(p)]
+        vids = [p for p in paths if not is_xml(p)]
+        if xmls:
+            self.xml = xmls[0].rstrip("/")
+        if vids:
+            self.open_video(vids[0], keep_xml=bool(xmls) or bool(self.xml))
+        if xmls:
+            self.load_xml()
+
+    def open_video(self, path: str, keep_xml: bool = False):
         try:
             self.length = duration(path)
         except Exception as e:
@@ -180,13 +202,63 @@ class Main(QMainWindow):
             return
         self.video = path
         self.date = P.video_date(path)
-        self.drop.setText(f"{os.path.basename(path)}\n길이 {tc(self.length)}" + (f" · 날짜 {self.date}" if self.date else "")
-                          + "\n(다른 영상은 다시 끌어다 놓기)")
+        if not keep_xml:
+            self.xml = self.plan = None
+        self._show_drop()
         self.btn_go.setEnabled(True)
         self.segs = []; self._fill()
         self.btn_save.setEnabled(False); self.btn_open.setEnabled(os.path.isdir(P.out_dir(path)))
         if self.player:
             self.player.stop(); self.player.setSource(QUrl.fromLocalFile(path))
+        if keep_xml and self.xml and self.plan is not None:
+            self.load_xml()
+
+    def _show_drop(self):
+        t = []
+        if self.video:
+            t.append(f"영상: {os.path.basename(self.video)}  (길이 {tc(self.length)}" + (f" · {self.date}" if self.date else "") + ")")
+        if self.xml:
+            t.append(f"파이널 컷 XML: {os.path.basename(self.xml)}")
+        if self.xml and not self.video:
+            t.append("→ 실황 원본 영상도 끌어다 놓아 주세요")
+        t.append("(다른 파일은 다시 끌어다 놓기)")
+        self.drop.setText("\n".join(t))
+
+    def load_xml(self):
+        """파이널 컷에서 나눈 대로 구간 표를 채운다."""
+        from . import fromxml
+        try:
+            plan = fromxml.read(self.xml, self.video)
+        except Exception as e:
+            QMessageBox.critical(self, APP, f"XML을 읽지 못했어요.\n{e}")
+            self.xml = None; self._show_drop()
+            return
+        self.plan = plan
+        if not self.video and plan.media and os.path.exists(plan.media):
+            self.open_video(plan.media, keep_xml=True)        # XML이 가리키는 원본이 그 자리에 있으면 바로 씀
+            return
+        self._show_drop()
+        if not self.video:
+            self.status.setText("XML을 읽었어요. 실황 원본 영상도 끌어다 놓으면 MP3로 저장할 수 있어요.")
+            self.segs = plan.segments; self._fill()
+            return
+        segs = plan.segments
+        for s in segs:
+            if s.end > self.length + 1:
+                s.note = "영상 길이보다 뒤 — 다른 영상인지 확인"
+                s.export = False
+        self.segs = segs
+        self._fill()
+        self.btn_save.setEnabled(bool(segs))
+        if not segs:
+            QMessageBox.warning(self, APP, "XML에서 구간을 찾지 못했어요.\n\n"
+                                "· 곡 클립 이름을 곡 제목으로 바꾸거나 (설교 클립은 ‘설교’)\n"
+                                "· 곡 시작에 곡 제목 마커, 설교에 ‘설교 시작’·‘설교 끝’ 마커를 찍어 주세요.")
+            return
+        n_song = sum(1 for s in segs if s.kind == "song")
+        n_ser = sum(1 for s in segs if s.kind == "sermon")
+        self.status.setText(f"파이널 컷 XML대로: 찬양 {n_song}곡" + (f" · 설교 {n_ser}" if n_ser else " · 설교 표시 없음")
+                            + " — 확인한 뒤 ‘MP3로 저장’을 눌러 주세요.")
 
     # ── setlist ──
     def titles(self) -> list[str]:
@@ -328,9 +400,9 @@ class Main(QMainWindow):
                 QMessageBox.warning(self, APP, "시간은 ‘분:초’로 써 주세요 (예: 13:25).")
                 self._fill(); return
             if c == 3:
-                s.start = v
+                s.set_start(v)
             else:
-                s.end = v
+                s.set_end(v)
             if s.length > 0 and not s.export and s.note.startswith("찾지 못함"):
                 s.export = True; s.note = ""
         self._fill()
@@ -398,6 +470,8 @@ class Main(QMainWindow):
             return
         video, all_segs = self.video, list(self.segs)
         album = (f"{self.date} 예배" if getattr(self, "date", None) else os.path.splitext(os.path.basename(video))[0])
+        if self.plan is not None and self.plan.project:
+            album = self.plan.project
         want_txt = self.chk_trans.isChecked()
 
         def job(say):
@@ -484,9 +558,9 @@ def main():
     app.setApplicationName(APP)
     w = Main()
     w.show()
-    for a in sys.argv[1:]:
-        if os.path.isfile(a) and a.lower().endswith(VIDEO_EXT):
-            QTimer.singleShot(0, lambda a=a: w.open_video(a))
+    args = [a for a in sys.argv[1:] if os.path.exists(a) and (is_xml(a) or a.lower().endswith(VIDEO_EXT))]
+    if args:
+        QTimer.singleShot(0, lambda: w.open_paths(args))
     sys.exit(app.exec())
 
 
