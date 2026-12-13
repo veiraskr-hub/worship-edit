@@ -63,7 +63,7 @@ class DropBox(QLabel):
         self.setAlignment(Qt.AlignCenter)
         self.setAcceptDrops(True)
         self.setMinimumHeight(90)
-        self.setFont(QFont("", 15))
+        f = self.font(); f.setPointSize(15); self.setFont(f)      # 시스템 글꼴 (맥에서 글자 사이가 벌어지지 않게)
         self.setWordWrap(True)
         self.setStyleSheet("QLabel { border: 2px dashed #999; border-radius: 10px; padding: 12px; }")
 
@@ -251,9 +251,10 @@ class Main(QMainWindow):
         self._fill()
         self.btn_save.setEnabled(bool(segs))
         if not segs:
+            self.status.setText("XML에서 구간을 찾지 못했어요.")
             QMessageBox.warning(self, APP, "XML에서 구간을 찾지 못했어요.\n\n"
-                                "· 곡 클립 이름을 곡 제목으로 바꾸거나 (설교 클립은 ‘설교’)\n"
-                                "· 곡 시작에 곡 제목 마커, 설교에 ‘설교 시작’·‘설교 끝’ 마커를 찍어 주세요.")
+                                "블레이드로 자른 곡 클립 위에 곡 제목 타이틀을 올리거나(설교는 ‘설교시작’·‘설교끝’ 타이틀),\n"
+                                "클립 이름을 곡 제목으로 바꾸거나, 곡 제목 마커를 찍어 주세요.")
             return
         n_song = sum(1 for s in segs if s.kind == "song")
         n_ser = sum(1 for s in segs if s.kind == "sermon")

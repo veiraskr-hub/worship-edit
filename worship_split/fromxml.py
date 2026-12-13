@@ -2,7 +2,10 @@
 
 자동 찾기 대신, 사용자가 파이널 컷 타임라인에 표시한 그대로 나눈다. 타임라인이 정답이다.
 
-표시 방법 (둘 다 써도 됨)
+표시 방법 (섞어 써도 됨)
+T) 타이틀 (사용자가 실제로 쓰는 방법, 2026-12-13): 블레이드로 자른 조각 위에 곡 제목 글자의 타이틀을 올린다.
+   그 조각 = 그 곡. '설교시작' 타이틀이 있는 조각부터 '설교끝' 타이틀이 있는 조각 앞까지 = 설교.
+   제목이 없는 조각(멘트·광고·기도)은 저장하지 않는다. 조각 시작 3초 안에 놓인 타이틀은 컷 자리로 맞춘다.
 A) 클립 이름: 실황 클립을 블레이드(⌘B)로 자르고, 곡 구간 클립 이름을 곡 제목으로, 설교 클립 이름을 '설교'로 바꾼다.
    이름을 바꾸지 않은 클립(파일 이름 그대로)은 저장하지 않는다. 이어진 클립 이름이 같으면 한 파일로 붙인다
    (곡 중간 멘트를 잘라 낸 경우).
@@ -27,6 +30,7 @@ from .identify import Segment
 
 CLIP_TAGS = {"asset-clip", "clip", "sync-clip"}
 MARKER_TAGS = {"marker", "chapter-marker"}
+SNAP = Fraction(3)        # 조각 시작 3초 안에 놓인 제목·마커는 그 컷 자리로 본다
 
 
 @dataclass
@@ -51,6 +55,19 @@ class Piece:
 
 def _plain(s: str) -> str:
     return re.sub(r"\s+", "", s or "")
+
+
+def is_default_marker(v: str) -> bool:
+    """파이널 컷이 붙이는 기본 마커 이름('마커 1', '1 마커', 'Marker 1')은 표시가 아님."""
+    return bool(re.fullmatch(r"\s*\d*\s*(마커|marker|Marker|챕터|chapter|Chapter)\s*\d*\s*", v or ""))
+
+
+def title_text(el) -> str:
+    """타이틀 글자. 없으면 이름에서 ' - 사용자 설정' 같은 효과 이름을 뗀 것."""
+    t = " ".join("".join(x.itertext()).strip() for x in el.iter("text")).strip()
+    if not t:
+        t = re.sub(r"\s+-\s+[^-]+$", "", el.get("name", "")).strip()
+    return re.sub(r"\s+", " ", t)
 
 
 def is_sermon_start(v: str) -> bool:
@@ -126,10 +143,17 @@ def _walk(container, parent_tl: Fraction, parent_start: Fraction, assets: Assets
                 src0 -= assets.starts.get(ref, Fraction(0))
                 p = Piece(tl0, tl0 + dur, src0, ref, el.get("name", ""), assets.names[ref])
                 for m in el.iter():
-                    if m.tag in MARKER_TAGS and m.get("value") is not None:
+                    if m.tag in MARKER_TAGS and m.get("value") is not None and not is_default_marker(m.get("value", "")):
                         mt = tl0 + (_t(m.get("start", "0s")) - start)
                         if tl0 - Fraction(1, 100) <= mt <= tl0 + dur:
                             p.markers.append((mt, m.get("value", "").strip()))
+                # 클립 위에 연결한 타이틀(곡 제목·'설교시작'·'설교끝' 글자)도 표시로 본다
+                for ch in el:
+                    if ch.tag == "title":
+                        v = title_text(ch)
+                        if v:
+                            mt = tl0 + (_t(ch.get("offset", "0s")) - start)
+                            p.markers.append((max(tl0, min(tl0 + dur, mt)), v))
                 out.append(p)
         # 이 요소에 연결된 클립 (lane), gap 위 마커도 포함
         _walk(el, tl0, start, assets, out)
@@ -211,6 +235,7 @@ def plan_segments(pieces: list[Piece]) -> list[Segment]:
         if pc.renamed:
             cur = pc.name.strip()
         # 같은 자리에 마커가 둘이면 '끝' 종류를 먼저 (설교 끝 → 결단 찬양 시작)
+        pc.markers = [(pc.tl0 if mt - pc.tl0 <= SNAP else mt, v) for mt, v in pc.markers]
         events = sorted(pc.markers, key=lambda m: (m[0], 0 if (is_sermon_end(m[1]) or is_end(m[1])) else 1))
         t = pc.tl0
         for mt, v in events:

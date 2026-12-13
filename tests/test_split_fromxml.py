@@ -62,3 +62,25 @@ def test_connected_clips_sermon_across_cut(tmp_path):
     segs = X.read(str(p)).segments
     assert len(segs) == 1 and segs[0].kind == "sermon"
     assert rng(segs[0]) == [(1765, 2765), (2865, 4231)]
+
+
+def title(off, text):
+    return (f'<title ref="r3" lane="1" offset="{F(off)}" name="{text} - 사용자 설정" start="3600s" duration="28s">'
+            f'<text><text-style ref="ts">{text}</text-style></text></title>')
+
+
+def test_title_clips_on_blade_cuts(tmp_path):
+    """사용자 실제 방식(12/13): 블레이드 컷 + 조각 위 타이틀. 기본 마커('1 마커')는 무시."""
+    cuts = [(0, 339, None, '<marker start="339s" duration="1001/30000s" value="1 마커"/>'),
+            (339, 595, "곡1", ""), (595, 868, "곡2", ""), (868, 938, None, ""), (938, 1210, "곡3", ""),
+            (1210, 2195, None, ""), (2195, 4245, "설교시작", ""), (4245, 4522, "설교끝", "")]
+    body = ""
+    for a, b, name, extra in cuts:
+        inner = extra + (title(a + (1.5 if name == "설교시작" else 0), name) if name else "")
+        body += ac(a, a, b - a, N, inner)
+    p = tmp_path / "t.fcpxml"
+    p.write_text(doc(body.replace("<resources>", "<resources>"), dur=4522).replace(
+        "</resources>", '<effect id="r3" name="사용자 설정"/></resources>'), encoding="utf-8")
+    segs = X.read(str(p)).segments
+    assert [(s.title, rng(s)) for s in segs] == [
+        ("곡1", [(339, 595)]), ("곡2", [(595, 868)]), ("곡3", [(938, 1210)]), ("설교", [(2195, 4245)])]
