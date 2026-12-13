@@ -11,3 +11,5 @@
 - 가사 자막 기본은 실황 녹화본 하단 가사 슬라이드 OCR(`slides.py`, 맥 Vision / tesseract). 11/8 평가: 슬라이드 경계·순서 수동 판독과 일치, 부르지 않은 슬라이드 1개 정확히 제외. 실패 시 받아쓰기 정렬(autoalign)로.
 - 11/15: 자막 뒤에 흰 건반·아이패드·선풍기가 비쳐 OCR 오타(맥 Vision 줄 정확도 56%), 첫 줄만 같은 슬라이드 합쳐짐, 곡 중간 슬라이드 9장 '안 부름'으로 빠짐 → 배경 지우기·두 줄 비교·곡 중간 유지로 고침(슬라이드 시작 70/71 일치). 줄 글자 정확도는 맥 Vision으로 다시 재야 함(컨테이너 tesseract는 51%).
 - Whisper(whisper.cpp)는 노래에서 단어 타임스탬프가 부정확하다. 구간 단위 결과 + 목소리 소절 시작점으로 위치를 잡는다.
+- WorshipSplit(별도 앱, `worship_split/`, 진입점 `split_main.py`, 빌드 `build-split-macos.yml` → Releases `split-latest`): 라이브 영상 → 찬양 곡별·설교 MP3. audio(음악/말 분류) · identify(자막 묶음 → setlist 배정 DP, 설교) · export(MP3) · bbcscore(QtWebEngine 로그인 창 안에서 /api/setlists fetch) · gui. slides.py는 WorshipEdit과 같이 씀(`slides.HWACCEL`은 WorshipSplit만 켬).
+- 2026-12-13: 3/15 실황으로 맞춤(안정도 문턱 0.45, 자막 빈틈 20초). 다른 주 영상으로 더 확인해야 함.

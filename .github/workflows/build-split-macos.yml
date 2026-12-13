@@ -1,0 +1,75 @@
+name: WorshipSplit 앱 빌드
+
+# 예배 실황(OBS 녹화본)에서 찬양 곡별·설교 음성을 MP3로 나누는 앱
+on:
+  push:
+    branches: [main, worship-split]
+    paths:
+      - "worship_split/**"
+      - "worship_edit/slides.py"
+      - "worship_edit/library.py"
+      - "worship_edit/media.py"
+      - "worship_edit/transcribe.py"
+      - "split_main.py"
+      - "pyproject.toml"
+      - ".github/workflows/build-split-macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15          # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 패키지 설치
+        env:
+          GGML_METAL: "1"
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[app]" pyinstaller
+
+      - name: 앱 만들기 (PyInstaller)
+        run: |
+          pyinstaller --noconfirm --windowed --name WorshipSplit \
+            --osx-bundle-identifier kr.bridgech.worshipsplit \
+            --collect-all librosa --collect-all pywhispercpp \
+            --collect-all imageio_ffmpeg --collect-all soundfile --collect-all _soundfile_data --collect-all certifi --collect-all PIL \
+            --collect-submodules scipy.ndimage \
+            --hidden-import Vision --hidden-import Quartz --hidden-import Foundation --collect-submodules Vision --collect-submodules Quartz \
+            --hidden-import PySide6.QtWebEngineWidgets --hidden-import PySide6.QtWebEngineCore --hidden-import PySide6.QtMultimedia \
+            --collect-submodules worship_edit --collect-submodules worship_split \
+            split_main.py
+
+      - name: 앱 점검 (ffmpeg·MP3·Whisper·BBC Score 창·음악/말 구분)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: dist/WorshipSplit.app/Contents/MacOS/WorshipSplit --selftest
+
+      - name: zip 묶기
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent WorshipSplit.app WorshipSplit-mac-arm64.zip
+          ls -lh WorshipSplit-mac-arm64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorshipSplit-mac-arm64
+          path: dist/WorshipSplit-mac-arm64.zip
+
+      - name: Releases에 올리기 (split-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete split-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create split-latest dist/WorshipSplit-mac-arm64.zip \
+            --target "${GITHUB_SHA}" \
+            --title "WorshipSplit 최신판 ($(date +%Y-%m-%d))" \
+            --notes "${GITHUB_REF_NAME} 브랜치 ${GITHUB_SHA::7} 빌드. 압축을 풀고 WorshipSplit.app을 응용 프로그램 폴더로 옮긴 뒤, 처음 한 번은 우클릭 → 열기로 실행하세요." \
+            --latest=false

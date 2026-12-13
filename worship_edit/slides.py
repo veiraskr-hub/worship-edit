@@ -21,6 +21,7 @@ import numpy as np
 
 # 1920x1080 기준 하단 가사 영역 (x, y, w, h) — 화면 비율로 저장
 REGION = (0.01, 0.76, 0.62, 0.185)
+HWACCEL = False      # 맥 하드웨어 디코딩 (WorshipSplit이 켬)
 
 
 @dataclass
@@ -55,6 +56,8 @@ def frames(video: str, start: float, dur: float, fps: float = 2.0, region=REGION
     x, y, w, h = (int(region[0] * W), int(region[1] * H), int(region[2] * W), int(region[3] * H))
     w -= w % 2; h -= h % 2
     cmd = [ffmpeg_exe(), "-v", "error"]
+    if HWACCEL and sys.platform == "darwin":
+        cmd += ["-hwaccel", "videotoolbox"]      # 긴 예배 영상(1080p60)도 빨리 훑기 (WorshipSplit)
     if start:
         cmd += ["-ss", f"{start:.3f}"]
     if dur:
