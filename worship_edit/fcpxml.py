@@ -78,6 +78,9 @@ def load(path: str) -> Project:
     if len(clips) != 1:
         raise ValueError(f"프로젝트에 멀티캠 클립이 {len(clips)}개 있어요. 컷하지 않은 멀티캠 클립 하나만 있는 프로젝트를 내보내 주세요.")
     mc = clips[0]
+    if not _GAP.search(s):                # 멀티캠 클립을 기본 스토리라인에 바로 올린 경우 → gap 안으로 옮긴다
+        s = _wrap_in_gap(s, mc)
+        mc = list(re.finditer(r'[ ]*<mc-clip ref="([^"]*)"([^>]*)>(.*?)</mc-clip>\n', s, re.S))[0]
     attrs, body = mc.group(2), mc.group(3)
     lane = re.search(r'lane="([^"]*)"', attrs)
     aud = re.search(r'angleID="([^"]*)" srcEnable="(?:all|audio)"', body)
@@ -97,7 +100,25 @@ def load(path: str) -> Project:
 
 
 # 프로젝트 기본 스토리라인의 gap. 이름은 파이널 컷 언어를 따른다 ("Gap", 한국어 "갭" 등)
-_GAP = re.compile(r'<gap name="[^"]*" offset="0s" start="([^"]+)" duration="([^"]+)">')
+_GAP = re.compile(r'<gap name="[^"]*" offset="[^"]*" start="([^"]+)" duration="([^"]+)">')
+
+
+def _wrap_in_gap(s: str, mc) -> str:
+    """<spine><mc-clip offset="0s" …>…</mc-clip></spine> → <spine><gap …><mc-clip lane="1" …>…</mc-clip></gap></spine>.
+    파이널 컷에서 멀티캠 클립을 타임라인에 바로 놓고 내보내면 gap 없이 나온다."""
+    head = re.match(r'([ ]*)(<mc-clip [^>]*>)', mc.group(0))
+    indent, tag = head.group(1), head.group(2)
+    attrs = mc.group(2)
+    if "lane=" in attrs:
+        raise ValueError("프로젝트 기본 스토리라인의 gap을 찾지 못했어요")
+    off = re.search(r'offset="([^"]*)"', attrs).group(1)
+    dur = re.search(r'duration="([^"]*)"', attrs).group(1)
+    G = "108000000/30000s"                # 3600s
+    new_tag = re.sub(r'offset="[^"]*"', f'lane="1" offset="{G}"', tag, count=1)
+    inner = mc.group(0).rstrip("\n").replace(tag, new_tag, 1)
+    block = (f'{indent}<gap name="Gap" offset="{off}" start="{G}" duration="{dur}">\n'
+             f'    {inner}\n{indent}</gap>\n')
+    return s[:mc.start()] + block + s[mc.end():]
 
 
 # ── 앵글 역할 자동 분류 ─────────────────────────────────────────────
